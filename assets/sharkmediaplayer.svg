@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="mar" gradientUnits="userSpaceOnUse" x1="0" y1="8" x2="0" y2="248">
+      <stop offset="0" stop-color="#1486a6"/>
+      <stop offset="1" stop-color="#0a4765"/>
+    </linearGradient>
+    <clipPath id="botao"><path d="M56 56 A24 24 0 0 1 92 35 L214 105 A24 24 0 0 1 214 147 L120 201 H56 Z"/></clipPath>
+  </defs>
+  <path fill="url(#mar)" d="M8 195 V59 A51 51 0 0 1 59 8 H197 A51 51 0 0 1 248 59 V195 Z"/>
+  <path fill="#f4f8fa" d="M56 56 A24 24 0 0 1 92 35 L214 105 A24 24 0 0 1 214 147 L120 201 H56 Z"/>
+  <path fill="#c3d6df" clip-path="url(#botao)" d="M226 126 L56 224 H240 V126 Z"/>
+  <path fill="#0a4765" d="M72 200 C92 172 98 122 146 92 C136 122 140 164 154 200 Z"/>
+  <path fill="#4fc3dc" d="M8 184 C28 178 44 180 62 186 C84 193 104 190 126 184 C148 178 168 182 190 187 C212 191 230 186 248 182 V197 A51 51 0 0 1 197 248 H59 A51 51 0 0 1 8 197 Z"/>
+</svg>
