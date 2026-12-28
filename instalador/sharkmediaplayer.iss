@@ -44,13 +44,19 @@ Name: "area"; Description: "Criar um atalho na área de trabalho"; Flags: unchec
 ; O Windows App Runtime da versão anterior pode ter outros arquivos.
 Type: files; Name: "{app}\*.dll"
 Type: files; Name: "{app}\*.pri"
+; Até a 0.1.1, o atalho ficava fora da pasta SharkApps.
+Type: files; Name: "{userprograms}\SharkMediaPlayer.lnk"
 
 [Files]
 Source: "{#Pacotes}\x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{userprograms}\SharkMediaPlayer"; Filename: "{app}\SharkMediaPlayer.exe"
+Name: "{userprograms}\SharkApps\SharkMediaPlayer"; Filename: "{app}\SharkMediaPlayer.exe"
 Name: "{userdesktop}\SharkMediaPlayer"; Filename: "{app}\SharkMediaPlayer.exe"; Tasks: area
+
+; Fica quando ainda há outro app nela.
+[UninstallDelete]
+Type: dirifempty; Name: "{userprograms}\SharkApps"
 
 [Run]
 Filename: "{app}\SharkMediaPlayer.exe"; Description: "Abrir o SharkMediaPlayer"; Flags: nowait postinstall skipifsilent
