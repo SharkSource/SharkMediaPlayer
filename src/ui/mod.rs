@@ -1219,7 +1219,7 @@ impl Janela {
                     .children((
                         Image::new()
                             .source_data(EncodedImage::from_static(include_bytes!(
-                                "../../assets/sharkmediaplayer.png"
+                                "../../assets/sharkmediaplayer-mini.png"
                             )))
                             .width(20.0)
                             .height(20.0),

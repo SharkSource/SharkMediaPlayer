@@ -1,6 +1,9 @@
-<p align="center"><img src="assets/sharkmediaplayer.png" width="128" alt="Logo do SharkMediaPlayer: um botão de tocar com uma barbatana de tubarão"></p>
-
-<h1 align="center">SharkMediaPlayer</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/sharkmediaplayer-nome-escuro.svg">
+    <img src="assets/sharkmediaplayer-nome.svg" width="671" alt="SharkMediaPlayer">
+  </picture>
+</h1>
 
 Player de músicas e vídeos para Windows 11, em Rust e WinUI 3, com biblioteca, listas, equalizador, edição simples e
 transmissão para a TV. Sem conta, sem IA e sem propaganda.

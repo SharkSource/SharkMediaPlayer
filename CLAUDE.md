@@ -17,7 +17,7 @@ cargo test --lib --bins                          # quase todos ficam na bibliote
 cargo test --lib aleatoria_passa_uma_vez         # um teste só
 cargo clippy --all-targets                       # deve ficar sem avisos
 cargo fmt
-cargo run --example icone                        # refaz o PNG e o ICO a partir de assets/sharkmediaplayer.svg
+cargo run --example icone                        # refaz os PNG e o ICO; até 32 px usa assets/sharkmediaplayer-mini.svg
 cargo run --example tocar -- <pasta> <arquivos>  # toca pelo motor, sem janela nem som, e grava o quadro em PNG na pasta
 ```
 

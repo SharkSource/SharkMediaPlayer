@@ -1,6 +1,6 @@
 [package]
 name = "sharkmediaplayer"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Player de músicas e vídeos para Windows, em Rust e WinUI 3"
 license-file = "LICENSE.md"
