@@ -957,30 +957,36 @@ impl Janela {
 
         v.push(keyed("t-sobre", secao("Sobre")));
         let instalado = atualizacao::instalado();
-        v.push(keyed(
-            "sozinho",
-            ajuste(
-                desenho(glifo::VERSAO),
-                "Atualizar sozinho",
-                atualizacao::explicacao(),
-                chave(
+        if !atualizacao::da_loja() {
+            v.push(keyed(
+                "sozinho",
+                ajuste(
+                    desenho(glifo::VERSAO),
                     "Atualizar sozinho",
-                    d.atualizar && instalado,
-                    instalado,
-                    e,
-                    Acao::AtualizarSozinho,
+                    atualizacao::explicacao(),
+                    chave(
+                        "Atualizar sozinho",
+                        d.atualizar && instalado,
+                        instalado,
+                        e,
+                        Acao::AtualizarSozinho,
+                    ),
                 ),
-            ),
-        ));
+            ));
+        }
         v.push(keyed(
             "sobre",
             ajuste(
                 marca(20.0),
                 &format!("SharkMediaPlayer {}", atualizacao::ATUAL),
                 &estado.texto().unwrap_or_else(|| {
-                    "O app só usa a internet para se atualizar, para as capas que faltam e para os endereços que \
-                     você abre"
-                        .into()
+                    if atualizacao::da_loja() {
+                        "O app só usa a internet para os endereços que você abre e, se você ligar, para as capas"
+                    } else {
+                        "O app só usa a internet para se atualizar, para as capas que faltam e para os endereços que \
+                         você abre"
+                    }
+                    .into()
                 }),
                 Button::new()
                     .is_enabled(!estado.ocupado())

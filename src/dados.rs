@@ -90,7 +90,8 @@ impl Default for Dados {
             cor: Cor::Shark,
             legenda: 1.0,
             cor_da_legenda: CorDaLegenda::Branca,
-            capas_online: true,
+            // Na loja, mandar o nome do artista para fora depende de a pessoa ligar.
+            capas_online: !crate::atualizacao::da_loja(),
             equalizador: false,
             ganhos: Ganhos::default(),
             juntas: true,

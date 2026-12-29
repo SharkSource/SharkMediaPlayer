@@ -376,6 +376,15 @@ mod testes {
         assert_eq!(b.procurar("").len(), 2);
     }
 
+    /// Na versão da loja, é o manifesto que oferece o app no *Abrir com*.
+    #[test]
+    fn manifesto_da_loja_tem_todos_os_tipos() {
+        let manifesto = include_str!("../loja/AppxManifest.xml");
+        for e in MUSICAS.iter().chain(&VIDEOS).chain(&["m3u", "m3u8"]) {
+            assert!(manifesto.contains(&format!("<uap:FileType>.{e}</uap:FileType>")), "{e}");
+        }
+    }
+
     #[test]
     fn varre_e_reaproveita() {
         let raiz = std::env::temp_dir().join(format!("sharkmediaplayer-{}", std::process::id()));
