@@ -382,7 +382,7 @@ impl Janela {
             }
             ultima.push((
                 "salvar",
-                self.forte()
+                forte()
                     .automation_name("Salvar cópia…")
                     .on_click(ao(e, Acao::Editar(Editar::Salvar(Saida::Copia))))
                     .content("Salvar cópia…")

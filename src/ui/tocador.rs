@@ -319,7 +319,7 @@ impl Janela {
     }
 
     fn botoes_do_meio(&self, e: &Enviar) -> StackPanel {
-        let cor = self.destaque().map_or(Brush::from(ThemeBrush::Accent), Brush::from);
+        let cor = Brush::from(ThemeBrush::Accent);
         let ligado = |g: &str, nome: &str, sim: bool, a: Acao| {
             let i = icone(g, 16.0);
             Button::new()
@@ -360,7 +360,7 @@ impl Janela {
                     Acao::Aleatoria,
                 ),
                 botao_icone(glifo::ANTERIOR, "Anterior", ao(e, Acao::Anterior)),
-                self.forte()
+                forte()
                     .width(48.0)
                     .height(48.0)
                     .padding(0.0)

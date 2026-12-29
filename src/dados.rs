@@ -4,8 +4,10 @@ use crate::biblioteca::endereco;
 use crate::equalizador::Ganhos;
 use crate::fila::Repetir;
 use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::{env, fs, io};
+use std::time::{Duration, SystemTime};
+use std::{env, fs, thread};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tema {
@@ -40,6 +42,9 @@ pub struct Lista {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dados {
+    /// De quando é o arquivo lido. Outra janela pode gravar nele depois.
+    #[serde(skip)]
+    marca: Option<SystemTime>,
     /// Nada enquanto o usuário não mexer: valem *Músicas* e *Vídeos*.
     pub pastas_de_musica: Option<Vec<PathBuf>>,
     pub pastas_de_video: Option<Vec<PathBuf>>,
@@ -55,7 +60,6 @@ pub struct Dados {
     /// Vezes o tamanho normal das letras.
     pub legenda: f64,
     pub cor_da_legenda: CorDaLegenda,
-    /// De 0 a 1.
     /// Procurar na internet as capas que faltam nos arquivos.
     pub capas_online: bool,
     pub equalizador: bool,
@@ -63,15 +67,19 @@ pub struct Dados {
     pub ganhos: Ganhos,
     /// Mover uma faixa leva junto as vizinhas.
     pub juntas: bool,
+    /// De 0 a 1.
     pub volume: f64,
     pub mudo: bool,
     pub aleatoria: bool,
     pub repetir: Repetir,
+    /// Procurar versão nova uma vez por dia e instalar com o app fechado.
+    pub atualizar: bool,
 }
 
 impl Default for Dados {
     fn default() -> Self {
         Self {
+            marca: None,
             pastas_de_musica: None,
             pastas_de_video: None,
             listas: Vec::new(),
@@ -90,6 +98,7 @@ impl Default for Dados {
             mudo: false,
             aleatoria: false,
             repetir: Repetir::Nada,
+            atualizar: true,
         }
     }
 }
@@ -109,19 +118,78 @@ pub fn pasta() -> PathBuf {
 
 impl Dados {
     pub fn ler() -> Self {
-        let arquivo = pasta().join("dados.json");
-        let Ok(b) = fs::read(&arquivo) else {
-            return Self::default();
-        };
-        serde_json::from_slice(&b).unwrap_or_else(|_| {
+        let arquivo = arquivo();
+        Self::gravados(&arquivo).unwrap_or_else(|e| {
             // Estragado: guarda uma cópia, para as listas não se perderem sem aviso.
-            _ = fs::rename(&arquivo, pasta().join("dados-com-defeito.json"));
+            if e.kind() == io::ErrorKind::InvalidData {
+                _ = fs::rename(&arquivo, pasta().join("dados-com-defeito.json"));
+            }
             Self::default()
         })
     }
 
-    pub fn guardar(&self) -> io::Result<()> {
-        gravar(&pasta().join("dados.json"), &serde_json::to_vec_pretty(self)?)
+    fn gravados(arquivo: &Path) -> io::Result<Self> {
+        let marca = marca(arquivo);
+        let mut lido = fs::read(arquivo);
+        // Um antivírus ou uma cópia de segurança pode segurar o arquivo por um instante.
+        for _ in 0..5 {
+            match &lido {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    thread::sleep(Duration::from_millis(30));
+                    lido = fs::read(arquivo);
+                }
+                _ => break,
+            }
+        }
+        let d: Self = serde_json::from_slice(&lido?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        Ok(Self { marca, ..d })
+    }
+
+    /// Traz o que outra janela gravou depois da última leitura. Diz se havia algo.
+    pub fn por_em_dia(&mut self) -> io::Result<bool> {
+        self.por_em_dia_com(&arquivo())
+    }
+
+    fn por_em_dia_com(&mut self, arquivo: &Path) -> io::Result<bool> {
+        let marca = marca(arquivo);
+        if marca.is_none() || marca == self.marca {
+            return Ok(false);
+        }
+        match Self::gravados(arquivo) {
+            Ok(d) => {
+                // O som é de cada janela: a outra pode estar tocando em outro volume.
+                *self = Self {
+                    volume: self.volume,
+                    mudo: self.mudo,
+                    aleatoria: self.aleatoria,
+                    repetir: self.repetir,
+                    equalizador: self.equalizador,
+                    ganhos: self.ganhos,
+                    juntas: self.juntas,
+                    ..d
+                };
+                Ok(true)
+            }
+            // Estragado ou apagado agora: o que está nesta janela vale mais.
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::NotFound) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Muda e grava, por cima do que outra janela tiver gravado: sem isto, a última a gravar desfaria as escolhas da
+    /// outra. Diz se veio algo dela.
+    pub fn mudar(&mut self, f: impl FnOnce(&mut Self)) -> io::Result<bool> {
+        self.mudar_em(&arquivo(), f)
+    }
+
+    fn mudar_em(&mut self, arquivo: &Path, f: impl FnOnce(&mut Self)) -> io::Result<bool> {
+        let veio = self.por_em_dia_com(arquivo);
+        f(self);
+        // Se o arquivo existe e não pôde ser lido, gravar apagaria o que há nele.
+        let veio = veio?;
+        por(arquivo, &serde_json::to_vec_pretty(self)?, true)?;
+        self.marca = marca(arquivo);
+        Ok(veio)
     }
 
     pub fn por_lembrar(&mut self, sim: bool) {
@@ -168,20 +236,65 @@ impl Dados {
     }
 }
 
+fn arquivo() -> PathBuf {
+    pasta().join("dados.json")
+}
+
+fn marca(arquivo: &Path) -> Option<SystemTime> {
+    fs::metadata(arquivo).and_then(|m| m.modified()).ok()
+}
+
 /// Nunca deixa o arquivo pela metade.
 pub fn gravar(arquivo: &Path, b: &[u8]) -> io::Result<()> {
+    por(arquivo, b, false)
+}
+
+/// `duravel` espera o disco: uma queda de energia não deixa o nome novo com o arquivo ainda vazio.
+fn por(arquivo: &Path, b: &[u8], duravel: bool) -> io::Result<()> {
     if let Some(p) = arquivo.parent() {
         fs::create_dir_all(p)?;
     }
     // Duas janelas podem gravar ao mesmo tempo; cada uma tem o próprio rascunho.
     let novo = arquivo.with_extension(format!("{}.novo", std::process::id()));
-    fs::write(&novo, b)?;
+    let mut f = fs::File::create(&novo)?;
+    f.write_all(b)?;
+    if duravel {
+        f.sync_all()?;
+    }
+    drop(f);
     fs::rename(&novo, arquivo)
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn duas_janelas_nao_se_apagam() {
+        let pasta = env::temp_dir().join(format!("sharkmediaplayer-dados-{}", std::process::id()));
+        let arquivo = pasta.join("dados.json");
+        let lista = |nome: &str| Lista {
+            nome: nome.into(),
+            itens: vec![],
+        };
+        let (mut a, mut b) = (Dados::default(), Dados::default());
+        assert!(!a.mudar_em(&arquivo, |d| d.listas.push(lista("Festa"))).unwrap());
+        // Aberta antes da mudança, a outra janela ainda não sabe dela.
+        b.volume = 0.3;
+        assert!(b.mudar_em(&arquivo, |d| d.listas.push(lista("Viagem"))).unwrap());
+        assert_eq!((b.listas.len(), b.volume), (2, 0.3));
+        assert!(a.mudar_em(&arquivo, |d| d.volume = 0.8).unwrap());
+        assert_eq!((a.listas.len(), a.volume), (2, 0.8));
+
+        // Preso por outro programa, o arquivo não é trocado por um sem as listas.
+        use std::os::windows::fs::OpenOptionsExt;
+        let preso = fs::File::options().read(true).share_mode(0).open(&arquivo).unwrap();
+        let mut c = Dados::default();
+        assert!(c.mudar_em(&arquivo, |d| d.mudo = true).is_err());
+        drop(preso);
+        assert_eq!(Dados::gravados(&arquivo).unwrap().listas.len(), 2);
+        fs::remove_dir_all(pasta).unwrap();
+    }
 
     #[test]
     fn retomar_e_recentes() {

@@ -5,6 +5,7 @@ use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -16,6 +17,8 @@ const MUSICAS: [&str; 12] = [
 const VIDEOS: [&str; 15] = [
     "mp4", "mkv", "avi", "mov", "wmv", "m4v", "webm", "mpg", "mpeg", "ts", "m2ts", "mts", "3gp", "3g2", "asf",
 ];
+/// `OFFLINE`, `RECALL_ON_OPEN` e `RECALL_ON_DATA_ACCESS`.
+const NA_NUVEM: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// Pastas dentro de pastas além disto são um laço, não uma coleção.
 const FUNDO: usize = 32;
 
@@ -104,6 +107,11 @@ impl Faixa {
             segundos: 0.0,
             marca: marca(caminho).ok()?,
         };
+        if na_nuvem(caminho) {
+            // Sem data, as tags são lidas na próxima vez, quando o arquivo já pode estar aqui.
+            f.marca.0 = 0;
+            return Some(f);
+        }
         let Ok(a) = lofty::read_from_path(caminho) else {
             f.segundos = casca::duracao(caminho).unwrap_or(0.0);
             return Some(f);
@@ -141,8 +149,16 @@ pub fn endereco(p: &Path) -> bool {
         .any(|i| t.strip_prefix(i).is_some_and(|r| !r.is_empty() && !r.starts_with('/')))
 }
 
+/// Só na nuvem: ler o conteúdo, mesmo que só as tags, baixaria o arquivo inteiro.
+pub fn na_nuvem(p: &Path) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.file_attributes() & NA_NUVEM != 0)
+}
+
 /// A capa guardada dentro do arquivo, ainda em JPEG ou PNG.
 pub fn capa(caminho: &Path) -> Option<Vec<u8>> {
+    if na_nuvem(caminho) {
+        return None;
+    }
     let a = lofty::read_from_path(caminho).ok()?;
     let t = a.primary_tag().or_else(|| a.first_tag())?;
     t.pictures().first().map(|p| p.data().to_vec())

@@ -6,9 +6,10 @@ mod paginas;
 mod tema;
 mod tocador;
 
-use crate::capas;
 use crate::sistema::{self, Escolha};
+use crate::{capas, cor};
 use edicao::{Edicao, Editar, Salvando};
+use nucleo::atualizacao;
 use nucleo::biblioteca::{Biblioteca, Faixa, Tipo};
 use nucleo::dados::{Cor, CorDaLegenda, Dados, Lista, Tema};
 use nucleo::equalizador::{self, Ganhos};
@@ -17,8 +18,8 @@ use nucleo::listas;
 use nucleo::motor::{Aviso, Estado, Motor, Pedido};
 use nucleo::pintor::Imagem;
 use nucleo::transmissao::Procura;
-use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -33,6 +34,8 @@ const RITMO: Duration = Duration::from_millis(250);
 /// Em tela cheia, quanto os controles ficam depois que o mouse para.
 const PARADO: Duration = Duration::from_secs(3);
 const AVISO: Duration = Duration::from_secs(6);
+/// Depois do último toque em um controle deslizante, o valor é gravado.
+const ASSENTAR: Duration = Duration::from_millis(300);
 
 pub fn abrir() -> windows_core::Result<()> {
     App::run_component::<Janela>(())
@@ -68,6 +71,9 @@ pub enum Acao {
     EscolherLegenda,
     Atualizar,
     Lembrar(bool),
+    AtualizarSozinho(bool),
+    /// O botão da atualização, que procura, baixa ou abre a página.
+    AtualizarApp,
     TirarPasta(Tipo, PathBuf),
     Tema(Tema),
     Cor(Cor),
@@ -106,7 +112,7 @@ pub enum Acao {
     Limpar,
     // Listas de reprodução.
     NovaLista(Vec<PathBuf>),
-    PorNaLista(usize, Vec<PathBuf>),
+    PorNaLista(String, Vec<PathBuf>),
     TirarDaLista(String, usize),
     ApagarLista(String),
     // O que está tocando.
@@ -132,6 +138,8 @@ pub enum Message {
     Pronta(isize),
     Tamanho(f64, f64),
     Esquema(ColorScheme),
+    /// O tema já foi trocado por um instante, e pode voltar.
+    Repintou,
     Acao(Acao),
     Digitou(String),
     Biblioteca(u64, Arc<Biblioteca>, bool),
@@ -146,6 +154,7 @@ pub enum Message {
     Mexeu,
     Esconder,
     SumirAviso,
+    Atualizacao(atualizacao::Estado),
     Campo(String),
     /// De 0 a 100, da cópia que está sendo salva.
     Progresso(f64),
@@ -153,6 +162,8 @@ pub enum Message {
     /// Mais um aparelho da rede, ou o fim da busca.
     Aparelho(Option<(String, String)>),
     Dialogo(ContentDialogResult),
+    /// Os controles deslizantes pararam: agora a escolha vai para o disco.
+    Guardar,
 }
 
 /// Para que serve o que o usuário escolheu.
@@ -186,19 +197,29 @@ pub struct Janela {
     janela: isize,
     dados: Rc<Dados>,
     esquema: ColorScheme,
+    /// Um instante no tema contrário, para os controles buscarem a cor de destaque nova.
+    repintando: Option<ComponentTimer>,
+    contrario: WindowTheme,
     tamanho: (f64, f64),
 
     biblioteca: Arc<Biblioteca>,
     /// A leitura em andamento; uma nova faz a anterior parar.
     leitura: Arc<AtomicU64>,
+    /// As pastas da última leitura.
+    lidas: Vec<(PathBuf, Option<Tipo>)>,
     lendo: bool,
     pagina: Pagina,
     anteriores: Vec<Pagina>,
     busca: String,
     /// O teclado está em um campo de texto, e os atalhos sem Ctrl não valem.
     digitando: Rc<Cell<bool>>,
-    /// Muda quando as listas virtualizadas precisam ser refeitas.
+    /// Muda quando a navegação e a página precisam ser refeitas.
     versao: u64,
+    pronta: RefCell<Option<(u64, View)>>,
+    /// Chegaram escolhas feitas em outra janela, e esta ainda não as mostra.
+    de_fora: bool,
+    /// Conta para gravar o volume e o equalizador, que mudam muitas vezes por segundo.
+    a_guardar: Option<ComponentTimer>,
 
     fila: Fila<Arc<Faixa>>,
     motor: Option<Motor>,
@@ -238,6 +259,7 @@ pub struct Janela {
     procura: Option<Procura>,
     aviso: Option<(InfoBarSeverity, String)>,
     sumico: Option<ComponentTimer>,
+    atualizacao: atualizacao::Estado,
 }
 
 impl Component for Janela {
@@ -262,15 +284,21 @@ impl Component for Janela {
             janela: 0,
             dados: Rc::new(dados),
             esquema: ColorScheme::Dark,
+            repintando: None,
+            contrario: WindowTheme::System,
             tamanho: TAMANHO,
             biblioteca: Arc::default(),
             leitura: Arc::default(),
+            lidas: Vec::new(),
             lendo: false,
             pagina: Pagina::Inicio,
             anteriores: Vec::new(),
             busca: String::new(),
             digitando: Rc::default(),
             versao: 0,
+            pronta: RefCell::default(),
+            de_fora: false,
+            a_guardar: None,
             fila,
             motor: motor.ok(),
             vez: 0,
@@ -299,10 +327,14 @@ impl Component for Janela {
             procura: None,
             aviso,
             sumico: None,
+            atualizacao: atualizacao::Estado::default(),
         };
         j.acertar_volume();
         j.acertar_equalizador();
         capas::online(j.dados.capas_online);
+        if let Err(e) = cor::pintar(j.dados.cor == Cor::Shark) {
+            eprintln!("cor: {e}");
+        }
         _ = context.run_window(|w| {
             sistema::por_icone(w.as_raw() as isize);
             Message::Pronta(w.as_raw() as isize)
@@ -317,7 +349,7 @@ impl Component for Janela {
     }
 
     fn update(&mut self, m: Message, context: &ComponentContext<Self>) {
-        // O relógio e o mouse não refazem as listas.
+        // O relógio, o mouse e o volume não refazem as listas.
         if !matches!(
             m,
             Message::Nada
@@ -327,14 +359,19 @@ impl Component for Janela {
                 | Message::Progresso(_)
                 | Message::Posicao(_)
                 | Message::Medida(..)
+                | Message::Guardar
+                | Message::Motor(_, Aviso::Legenda(_))
+                | Message::Acao(Acao::Volume(_) | Acao::Ganho(..) | Acao::Imagem(_))
         ) {
             self.versao += 1;
         }
         match m {
             Message::Nada => {}
+            Message::Atualizacao(e) => self.atualizacao = e,
             Message::Pronta(j) => self.janela = j,
             Message::Tamanho(l, a) => self.tamanho = (l, a),
             Message::Esquema(e) => self.esquema = e,
+            Message::Repintou => self.repintando = None,
             Message::Acao(a) => self.agir(a, context),
             Message::Digitou(t) => {
                 if t != self.busca {
@@ -418,6 +455,10 @@ impl Component for Janela {
                 self.controles = !self.cheia || !self.estado.tocando || painel;
             }
             Message::SumirAviso => (self.aviso, self.sumico) = (None, None),
+            Message::Guardar => {
+                self.a_guardar = None;
+                self.mudar_dados(|_| {}, context);
+            }
             Message::Campo(t) => {
                 if let Some(Pergunta::NovaLista(nome, _) | Pergunta::Endereco(nome)) = &mut self.pergunta {
                     *nome = t;
@@ -448,6 +489,13 @@ impl Component for Janela {
                 }
             }
         }
+        if std::mem::take(&mut self.de_fora) {
+            self.versao += 1;
+            capas::online(self.dados.capas_online);
+            if self.raizes() != self.lidas {
+                self.ler(context);
+            }
+        }
     }
 
     fn view(&self, _: &(), context: &mut ViewContext<Self>) -> View {
@@ -465,6 +513,7 @@ impl Component for Janela {
                 })
                 .backdrop(SystemBackdrop::Mica)
                 .theme(match self.dados.tema {
+                    _ if self.repintando.is_some() => self.contrario,
                     Tema::Sistema => WindowTheme::System,
                     Tema::Claro => WindowTheme::Light,
                     Tema::Escuro => WindowTheme::Dark,
@@ -569,16 +618,33 @@ impl Janela {
             Acao::SomarNaFila => self.escolher(Escolha::Midia, Para::Fila, context),
             Acao::EscolherLegenda => self.escolher(Escolha::Legenda, Para::Legenda, context),
             Acao::Atualizar => self.ler(context),
+            Acao::AtualizarSozinho(sim) => {
+                if sim != self.dados.atualizar {
+                    self.mudar_dados(|d| d.atualizar = sim, context);
+                }
+            }
+            Acao::AtualizarApp => {
+                let c = context.completion();
+                self.atualizacao = self
+                    .atualizacao
+                    .agir(move |e| _ = c.clone().complete(Message::Atualizacao(e)));
+            }
             Acao::Lembrar(sim) => {
                 if sim != self.dados.lembrar {
                     self.mudar_dados(|d| d.por_lembrar(sim), context);
                 }
             }
             Acao::TirarPasta(t, p) => {
+                self.por_em_dia();
                 let v = self.pastas(t).into_iter().filter(|x| *x != p).collect();
                 self.por_pastas(t, v, context);
             }
-            Acao::Cor(c) => self.mudar_dados(|d| d.cor = c, context),
+            Acao::Cor(c) => {
+                if c != self.dados.cor {
+                    self.mudar_dados(|d| d.cor = c, context);
+                    self.pintar(context);
+                }
+            }
             Acao::TamanhoDaLegenda(t) => self.mudar_dados(|d| d.legenda = t, context),
             Acao::CorDaLegenda(c) => self.mudar_dados(|d| d.cor_da_legenda = c, context),
             Acao::MostrarNaPasta(p) => sistema::mostrar_na_pasta(&p),
@@ -699,24 +765,37 @@ impl Janela {
                 self.carregar(context);
             }
             Acao::NovaLista(v) => self.pergunta = Some(Pergunta::NovaLista(String::new(), v)),
-            Acao::PorNaLista(i, v) => {
+            Acao::PorNaLista(nome, v) => {
                 self.mudar_dados(
                     |d| {
-                        if let Some(l) = d.listas.get_mut(i) {
+                        if let Some(l) = d.listas.iter_mut().find(|l| l.nome == nome) {
                             l.itens.extend(v);
                         }
                     },
                     context,
                 );
             }
-            Acao::TirarDaLista(nome, i) => self.mudar_dados(
-                |d| {
-                    if let Some(l) = d.listas.iter_mut().find(|l| l.nome == nome && i < l.itens.len()) {
-                        l.itens.remove(i);
-                    }
-                },
-                context,
-            ),
+            Acao::TirarDaLista(nome, i) => {
+                let lista = self.dados.listas.iter().find(|l| l.nome == nome);
+                let Some(p) = lista.and_then(|l| l.itens.get(i)).cloned() else {
+                    return;
+                };
+                self.mudar_dados(
+                    |d| {
+                        // Outra janela pode ter mudado a lista, e o item pode estar em outro lugar.
+                        let l = d.listas.iter_mut().find(|l| l.nome == nome);
+                        if let Some(l) = l
+                            && let Some(i) = [i]
+                                .into_iter()
+                                .chain(0..l.itens.len())
+                                .find(|&i| l.itens.get(i) == Some(&p))
+                        {
+                            l.itens.remove(i);
+                        }
+                    },
+                    context,
+                );
+            }
             Acao::ApagarLista(nome) => self.pergunta = Some(Pergunta::ApagarLista(nome)),
             Acao::Alternar => {
                 let Some(m) = self.motor.as_ref().filter(|_| self.fila.atual().is_some()) else {
@@ -767,7 +846,7 @@ impl Janela {
                 let v = v.clamp(0.0, 1.0);
                 // O controle avisa também quando é o app que muda o valor.
                 if (v - self.dados.volume).abs() > 0.004 {
-                    self.mudar_dados(|d| (d.volume, d.mudo) = (v, false), context);
+                    self.deslizar(|d| (d.volume, d.mudo) = (v, false), context);
                     self.acertar_volume();
                 }
             }
@@ -810,6 +889,7 @@ impl Janela {
     fn responder(&mut self, p: Option<Pergunta>, context: &ComponentContext<Self>) {
         match p {
             Some(Pergunta::NovaLista(nome, itens)) => {
+                self.por_em_dia();
                 let nome = self.dados.nome_livre(&nome);
                 let nova = Lista {
                     nome: nome.clone(),
@@ -864,11 +944,24 @@ impl Janela {
     }
 
     fn mudar_dados(&mut self, f: impl FnOnce(&mut Dados), context: &ComponentContext<Self>) {
-        f(Rc::make_mut(&mut self.dados));
-        if let Err(e) = self.dados.guardar() {
-            let t = format!("Não foi possível guardar as suas escolhas: {e}");
-            self.avisar(InfoBarSeverity::Warning, t, context);
+        match Rc::make_mut(&mut self.dados).mudar(f) {
+            Ok(veio) => self.de_fora |= veio,
+            Err(e) => {
+                let t = format!("Não foi possível guardar as suas escolhas: {e}");
+                self.avisar(InfoBarSeverity::Warning, t, context);
+            }
         }
+    }
+
+    /// Como `mudar_dados`, para o que muda muitas vezes por segundo: só o último valor é gravado.
+    fn deslizar(&mut self, f: impl FnOnce(&mut Dados), context: &ComponentContext<Self>) {
+        f(Rc::make_mut(&mut self.dados));
+        self.a_guardar = Some(context.set_timeout(ASSENTAR, Message::Guardar));
+    }
+
+    /// Antes de mudar uma lista inteira, traz o que outra janela tiver posto nela.
+    fn por_em_dia(&mut self) {
+        self.de_fora |= Rc::make_mut(&mut self.dados).por_em_dia().unwrap_or(false);
     }
 
     // Biblioteca.
@@ -879,6 +972,12 @@ impl Janela {
             Tipo::Video => &self.dados.pastas_de_video,
         };
         v.clone().unwrap_or_else(|| sistema::pasta_do_usuario(t == Tipo::Video))
+    }
+
+    /// Todas as pastas da biblioteca, cada uma com o que se procura nela.
+    fn raizes(&self) -> Vec<(PathBuf, Option<Tipo>)> {
+        let de = |t: Tipo| self.pastas(t).into_iter().map(move |p| (p, Some(t)));
+        de(Tipo::Musica).chain(de(Tipo::Video)).collect()
     }
 
     fn por_pastas(&mut self, t: Tipo, v: Vec<PathBuf>, context: &ComponentContext<Self>) {
@@ -893,6 +992,7 @@ impl Janela {
     }
 
     fn somar_pasta(&mut self, t: Tipo, p: PathBuf, context: &ComponentContext<Self>) {
+        self.por_em_dia();
         let mut v = self.pastas(t);
         if !v.contains(&p) {
             v.push(p);
@@ -900,41 +1000,27 @@ impl Janela {
         }
     }
 
-    /// A cor de destaque do app; nada quando vale a do Windows.
-    fn destaque(&self) -> Option<Color> {
-        (self.dados.cor == Cor::Shark).then_some(match self.esquema {
-            ColorScheme::Light => Color::rgb(0x0f, 0x6f, 0x8c),
-            _ => Color::rgb(0x4f, 0xc3, 0xdc),
-        })
-    }
-
-    /// O botão principal de um lugar, na cor de destaque.
-    fn forte(&self) -> Button {
-        let b = Button::new().style(ButtonStyle::Accent);
-        let Some(c) = self.destaque() else { return b };
-        let letra = match self.esquema {
-            ColorScheme::Light => Color::rgb(0xff, 0xff, 0xff),
-            _ => Color::rgb(0x04, 0x22, 0x30),
+    /// Troca a cor de destaque dos controles, que só a buscam de novo quando o tema muda.
+    fn pintar(&mut self, context: &ComponentContext<Self>) {
+        if let Err(e) = cor::pintar(self.dados.cor == Cor::Shark) {
+            eprintln!("cor: {e}");
+        }
+        self.contrario = match self.esquema {
+            ColorScheme::Light => WindowTheme::Dark,
+            _ => WindowTheme::Light,
         };
-        let mais_fraca = |a: u8| Color::argb(a, c.r, c.g, c.b);
-        b.resource_overrides(
-            ResourceOverrides::new()
-                .set("AccentButtonBackground", c)
-                .set("AccentButtonBackgroundPointerOver", mais_fraca(0xe6))
-                .set("AccentButtonBackgroundPressed", mais_fraca(0xcc))
-                .set("AccentButtonForeground", letra)
-                .set("AccentButtonForegroundPointerOver", letra)
-                .set("AccentButtonForegroundPressed", letra),
-        )
+        self.repintando = Some(context.set_timeout(Duration::from_millis(1), Message::Repintou));
     }
 
     fn ler(&mut self, context: &ComponentContext<Self>) {
         let n = self.leitura.fetch_add(1, Relaxed) + 1;
         self.lendo = true;
-        let (vez, antes, pastas) = (Arc::clone(&self.leitura), Arc::clone(&self.biblioteca), {
-            let de = |t: Tipo| self.pastas(t).into_iter().map(move |p| (p, Some(t)));
-            de(Tipo::Musica).chain(de(Tipo::Video)).collect::<Vec<_>>()
-        });
+        self.lidas = self.raizes();
+        let (vez, antes, pastas) = (
+            Arc::clone(&self.leitura),
+            Arc::clone(&self.biblioteca),
+            self.lidas.clone(),
+        );
         let c = context.completion();
         std::thread::spawn(move || {
             let antes = if antes.faixas.is_empty() {
@@ -985,19 +1071,6 @@ impl Janela {
             }
             _ = c.complete(Message::Abrir(faixas, para));
         });
-    }
-
-    /// As faixas destes caminhos que estão na biblioteca.
-    fn achar<'a>(&self, v: impl IntoIterator<Item = &'a PathBuf>) -> Vec<Arc<Faixa>> {
-        let mapa: std::collections::HashMap<&Path, &Arc<Faixa>> = self
-            .biblioteca
-            .faixas
-            .iter()
-            .map(|f| (f.caminho.as_path(), f))
-            .collect();
-        v.into_iter()
-            .filter_map(|p| mapa.get(p.as_path()).map(|f| Arc::clone(f)))
-            .collect()
     }
 
     // Reprodução.
@@ -1172,7 +1245,7 @@ impl Janela {
         }
         self.movida = Some((i, Instant::now()));
         let g = equalizador::mover(self.dados.ganhos, i, v, self.dados.juntas);
-        self.mudar_dados(|d| d.ganhos = g, context);
+        self.deslizar(|d| d.ganhos = g, context);
         self.acertar_equalizador();
     }
 
@@ -1216,15 +1289,7 @@ impl Janela {
                     .orientation(Orientation::Horizontal)
                     .spacing(10.0)
                     .margin(Thickness::new(8.0, 0.0, 8.0, 0.0))
-                    .children((
-                        Image::new()
-                            .source_data(EncodedImage::from_static(include_bytes!(
-                                "../../assets/sharkmediaplayer-mini.png"
-                            )))
-                            .width(20.0)
-                            .height(20.0),
-                        texto("SharkMediaPlayer", LEGENDA),
-                    )),
+                    .children((marca(20.0), texto("SharkMediaPlayer", LEGENDA))),
             )
             .content(
                 Border::new()
@@ -1233,7 +1298,7 @@ impl Janela {
                     .content(
                         TextBox::new()
                             .width((self.tamanho.0 - 560.0).clamp(180.0, 460.0))
-                            .placeholder_text("Buscar música, artista, álbum ou vídeo")
+                            .placeholder_text("Buscar na biblioteca")
                             .automation_name("Buscar")
                             .text(&self.busca)
                             .on_text_changed(e.callback(|t: Rc<str>| Message::Digitou(t.to_string()))),
@@ -1241,7 +1306,21 @@ impl Janela {
             )
     }
 
+    /// Navegação à esquerda e a página, refeitas só quando algo delas muda: tocando, a barra anda várias vezes por
+    /// segundo.
     fn navegacao(&self, e: &Enviar) -> View {
+        let mut pronta = self.pronta.borrow_mut();
+        if let Some((v, tela)) = &*pronta
+            && *v == self.versao
+        {
+            return tela.clone();
+        }
+        let tela = self.nova_navegacao(e);
+        *pronta = Some((self.versao, tela.clone()));
+        tela
+    }
+
+    fn nova_navegacao(&self, e: &Enviar) -> View {
         const ITENS: [(&str, &str, &str, Pagina); 7] = [
             ("inicio", glifo::INICIO, "Início", Pagina::Inicio),
             ("musicas", glifo::MUSICA, "Músicas", Pagina::Musicas),

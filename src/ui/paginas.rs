@@ -4,9 +4,12 @@ use super::tema::*;
 use super::tocador::relogio;
 use super::{Acao, Enviar, Faixas, Janela, Message, Pagina, ao};
 use crate::capas::{self, Bytes};
+use nucleo::atualizacao;
 use nucleo::biblioteca::{Faixa, Tipo};
 use nucleo::dados::{Cor, CorDaLegenda, Tema};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use windows_reactor::*;
@@ -62,10 +65,10 @@ pub fn capa(f: &Faixa, lado: f64) -> View {
 }
 
 fn contar(n: usize, um: &str, varios: &str) -> String {
-    if n == 1 {
-        format!("1 {um}")
-    } else {
-        format!("{n} {varios}")
+    match n {
+        1 => format!("1 {um}"),
+        0..1000 => format!("{n} {varios}"),
+        _ => format!("{}.{:03} {varios}", n / 1000, n % 1000),
     }
 }
 
@@ -189,8 +192,11 @@ impl Linhas {
         if let Origem::Lista(nome) = &self.origem {
             v.push(("Tirar desta lista".into(), Acao::TirarDaLista(nome.clone(), i)));
         }
-        for (n, nome) in self.listas.iter().enumerate() {
-            v.push((format!("Pôr em “{nome}”"), Acao::PorNaLista(n, caminho.clone())));
+        for nome in self.listas.iter() {
+            v.push((
+                format!("Pôr em “{nome}”"),
+                Acao::PorNaLista(nome.clone(), caminho.clone()),
+            ));
         }
         v.push(("Pôr em uma lista nova…".into(), Acao::NovaLista(caminho)));
         v.push((
@@ -228,7 +234,6 @@ pub(super) fn escolha<T: Copy + PartialEq + 'static>(
 ) -> ComboBox {
     ComboBox::new()
         .width(240.0)
-        .header(nome)
         .automation_name(nome)
         .items_source(opcoes.iter().map(|o| o.0))
         .selected_index(opcoes.iter().position(|o| o.1 == atual).unwrap_or(0))
@@ -237,6 +242,55 @@ pub(super) fn escolha<T: Copy + PartialEq + 'static>(
             Some(o) if o.1 != atual => Message::Acao(acao(o.1)),
             _ => Message::Nada,
         }))
+}
+
+/// Uma chave com o estado escrito antes, como no Windows 11, para ela se alinhar com os outros controles.
+fn chave(nome: &str, ligada: bool, vale: bool, e: &Enviar, acao: fn(bool) -> Acao) -> StackPanel {
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(12.0)
+        .children((
+            texto(if ligada { "Ligado" } else { "Desligado" }, CORPO),
+            ToggleSwitch::new()
+                .is_on(ligada)
+                .is_enabled(vale)
+                .width(40.0)
+                .min_width(0.0)
+                .automation_name(nome)
+                .on_content("")
+                .off_content("")
+                .on_toggled(e.callback(move |sim: bool| Message::Acao(acao(sim)))),
+        ))
+}
+
+/// Um ajuste em um cartão, com o controle à direita. Os ícones ficam todos em uma coluna.
+fn ajuste(simbolo: impl Into<View>, nome: &str, detalhe: &str, controle: impl Into<View>) -> Border {
+    let mut textos = vec![keyed("nome", texto(nome, CORPO).text_wrapping(TextWrapping::Wrap))];
+    if !detalhe.is_empty() {
+        textos.push(keyed("detalhe", explicacao(detalhe)));
+    }
+    cartao()
+        .min_height(64.0)
+        .padding(Thickness::new(16.0, 12.0, 16.0, 12.0))
+        .content(
+            Grid::new()
+                .columns([GridLength::Pixel(20.0), GridLength::STAR, GridLength::Auto])
+                .column_spacing(16.0)
+                .children((
+                    Border::new()
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(simbolo),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .spacing(2.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .keyed_children(textos),
+                    Border::new()
+                        .grid_column(2)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(controle),
+                )),
+        )
 }
 
 /// O que um cartão mostra.
@@ -248,13 +302,42 @@ struct Cartao {
 }
 
 const LADO: f64 = 168.0;
+/// O máximo, para o olho não se perder entre o nome e o controle de cada linha.
+const LARGURA_DOS_AJUSTES: f64 = 1000.0;
 const VAO: f64 = 16.0;
 
+impl Cartao {
+    /// Um vídeo é mais largo que uma capa.
+    fn largura(&self) -> f64 {
+        match &self.capa {
+            Some(f) if f.tipo == Tipo::Video => (LADO - 32.0) * 16.0 / 9.0,
+            _ => LADO,
+        }
+    }
+}
+
+/// Quais cartões vão em cada linha: quantos couberem, e pelo menos um.
+fn em_linhas(larguras: impl Iterator<Item = f64>, cabe: f64) -> Vec<Range<usize>> {
+    let mut linhas: Vec<Range<usize>> = Vec::new();
+    let mut usado = 0.0;
+    for (i, largura) in larguras.enumerate() {
+        // Com a borda do botão, de 8 de cada lado.
+        let largura = largura + 16.0;
+        match linhas.last_mut() {
+            Some(l) if usado + VAO + largura <= cabe => {
+                l.end = i + 1;
+                usado += VAO + largura;
+            }
+            _ => {
+                linhas.push(i..i + 1);
+                usado = largura;
+            }
+        }
+    }
+    linhas
+}
+
 fn cartao_de(c: &Cartao, e: &Enviar) -> View {
-    let largura = match &c.capa {
-        Some(f) if f.tipo == Tipo::Video => (LADO - 32.0) * 16.0 / 9.0,
-        _ => LADO,
-    };
     let desenho = match &c.capa {
         Some(f) if f.tipo == Tipo::Video => capa(f, LADO - 32.0),
         Some(f) => capa(f, LADO),
@@ -272,7 +355,7 @@ fn cartao_de(c: &Cartao, e: &Enviar) -> View {
         .automation_name(format!("{}, {}", c.nome, c.detalhe))
         .on_click(ao(e, c.acao.clone()))
         .content(
-            StackPanel::new().width(largura).children((
+            StackPanel::new().width(c.largura()).children((
                 desenho,
                 linha(&c.nome, CORPO)
                     .font_weight(FontWeight::SEMI_BOLD)
@@ -327,7 +410,7 @@ impl Janela {
                 let v = self.do_tipo(Tipo::Video);
                 let n = contar(v.len(), "vídeo", "vídeos");
                 let c = (0..v.len()).map(|i| self.cartao_de_faixa(&v, i)).collect();
-                self.de_cartoes("Vídeos", &n, c, (LADO - 32.0) * 16.0 / 9.0, Vec::new(), e)
+                self.de_cartoes("Vídeos", &n, c, Vec::new(), e)
             }
             Pagina::Listas => self.listas(e),
             Pagina::Lista(nome) => {
@@ -356,10 +439,19 @@ impl Janela {
 
     /// Todos os itens de uma lista, na ordem: o que saiu da biblioteca aparece com o nome do arquivo.
     fn da_lista(&self, itens: &[PathBuf]) -> Vec<Arc<Faixa>> {
+        let mapa: HashMap<&Path, &Arc<Faixa>> = match itens {
+            [] => HashMap::new(),
+            _ => self
+                .biblioteca
+                .faixas
+                .iter()
+                .map(|f| (f.caminho.as_path(), f))
+                .collect(),
+        };
         itens
             .iter()
             .map(|p| {
-                self.achar([p]).pop().unwrap_or_else(|| {
+                mapa.get(p.as_path()).map(|f| Arc::clone(f)).unwrap_or_else(|| {
                     if let Some(f) = p.to_str().and_then(Faixa::da_internet) {
                         return Arc::new(f);
                     }
@@ -424,7 +516,7 @@ impl Janela {
         if !v.is_empty() && !matches!(origem, Origem::Fila(_)) {
             botoes.push(keyed(
                 "tocar",
-                self.forte()
+                forte()
                     .on_click(ao(e, Acao::Tocar(Arc::clone(&v), None)))
                     .automation_name("Tocar tudo")
                     .content(rotulado(glifo::TOCAR, "Tocar tudo")),
@@ -452,9 +544,8 @@ impl Janela {
                 .dados
                 .listas
                 .iter()
-                .enumerate()
-                .filter(|(_, l)| origem != Origem::Lista(l.nome.clone()))
-                .map(|(i, l)| (l.nome.clone(), Acao::PorNaLista(i, caminhos.clone())))
+                .filter(|l| origem != Origem::Lista(l.nome.clone()))
+                .map(|l| (l.nome.clone(), Acao::PorNaLista(l.nome.clone(), caminhos.clone())))
                 .collect();
             m.push(("Lista nova…".into(), Acao::NovaLista(caminhos)));
             botoes.push(keyed(
@@ -495,7 +586,7 @@ impl Janela {
             tocando: self.fila.atual().map(|f| f.caminho.clone()),
             faixas: v,
             origem,
-            cor: self.destaque().map_or(Brush::from(ThemeBrush::Accent), Brush::from),
+            cor: Brush::from(ThemeBrush::Accent),
             envio: e.clone(),
         };
         let n = linhas.faixas.len();
@@ -524,7 +615,7 @@ impl Janela {
     fn nada(&self, o: &Origem, e: &Enviar) -> View {
         let botao = |g, nome: &str, a| -> Option<View> {
             Some(
-                self.forte()
+                forte()
                     .on_click(ao(e, a))
                     .automation_name(nome)
                     .content(rotulado(g, nome))
@@ -537,6 +628,12 @@ impl Janela {
                 "A fila está vazia",
                 "Escolha algo na biblioteca ou abra um arquivo do computador.",
                 botao(glifo::ABRIR, "Abrir arquivos", Acao::EscolherArquivos),
+            ),
+            _ if self.pagina == Pagina::Listas => vazio(
+                glifo::LISTA,
+                "Nenhuma lista ainda",
+                "Junte músicas e vídeos em uma lista para tocá-los na ordem que quiser.",
+                botao(glifo::SOMAR, "Nova lista", Acao::NovaLista(Vec::new())),
             ),
             Origem::Lista(_) => vazio(
                 glifo::LISTA,
@@ -573,36 +670,25 @@ impl Janela {
         }
     }
 
-    fn de_cartoes(
-        &self,
-        nome: &str,
-        detalhe: &str,
-        cartoes: Vec<Cartao>,
-        largura: f64,
-        botoes: Vec<KeyedView>,
-        e: &Enviar,
-    ) -> View {
+    fn de_cartoes(&self, nome: &str, detalhe: &str, cartoes: Vec<Cartao>, botoes: Vec<KeyedView>, e: &Enviar) -> View {
         let detalhe = if cartoes.is_empty() { "" } else { detalhe };
         let cabecalho = self.cabecalho(nome, detalhe, botoes);
         if cartoes.is_empty() {
-            let o = if self.pagina == Pagina::Listas {
-                Origem::Lista(String::new())
-            } else {
-                Origem::Biblioteca
-            };
-            return Self::com_cabecalho(cabecalho, self.nada(&o, e));
+            return Self::com_cabecalho(cabecalho, self.nada(&Origem::Biblioteca, e));
         }
-        let por_linha = (((self.largura() + VAO) / (largura + 16.0 + VAO)).floor() as usize).max(1);
-        let (total, envio) = (cartoes.len(), e.clone());
+        let (linhas, envio) = (
+            em_linhas(cartoes.iter().map(Cartao::largura), self.largura()),
+            e.clone(),
+        );
         let grade = rolagem(
             ItemsRepeater::new()
                 .margin(Thickness::new(MARGEM - 8.0, 0.0, MARGEM - 8.0, 24.0))
                 .virtual_source(VirtualSource::new(
                     self.versao,
-                    total.div_ceil(por_linha),
+                    linhas.len(),
                     |i| i,
                     move |l| {
-                        let v = (l * por_linha..((l + 1) * por_linha).min(total)).map(|i| {
+                        let v = linhas[l].clone().map(|i| {
                             let c = &cartoes[i];
                             let chave = c
                                 .capa
@@ -636,14 +722,7 @@ impl Janela {
                 acao: Acao::Ir(Pagina::Album(a.nome.clone(), a.dono.clone())),
             })
             .collect();
-        self.de_cartoes(
-            "Álbuns",
-            &contar(b.albuns.len(), "álbum", "álbuns"),
-            c,
-            LADO,
-            Vec::new(),
-            e,
-        )
+        self.de_cartoes("Álbuns", &contar(b.albuns.len(), "álbum", "álbuns"), c, Vec::new(), e)
     }
 
     fn artistas(&self, e: &Enviar) -> View {
@@ -662,7 +741,6 @@ impl Janela {
             "Artistas",
             &contar(b.artistas.len(), "artista", "artistas"),
             c,
-            LADO,
             Vec::new(),
             e,
         )
@@ -687,13 +765,15 @@ impl Janela {
                 .automation_name("Nova lista")
                 .content(rotulado(glifo::SOMAR, "Nova lista")),
         );
-        self.de_cartoes("Listas", &contar(c.len(), "lista", "listas"), c, LADO, vec![nova], e)
+        // Sem listas, o botão fica no meio da página.
+        let botoes = if c.is_empty() { Vec::new() } else { vec![nova] };
+        self.de_cartoes("Listas", &contar(c.len(), "lista", "listas"), c, botoes, e)
     }
 
     fn inicio(&self, e: &Enviar) -> View {
         let abrir = keyed(
             "abrir",
-            self.forte()
+            forte()
                 .on_click(ao(e, Acao::EscolherArquivos))
                 .automation_name("Abrir arquivos")
                 .content(rotulado(glifo::ABRIR, "Abrir arquivos")),
@@ -728,7 +808,7 @@ impl Janela {
             .into_iter()
             .map(|f| self.cartao_de_faixa(&Arc::new(vec![f]), 0))
             .collect();
-        self.de_cartoes("Início", "Tocados há pouco", c, (LADO - 32.0) * 16.0 / 9.0, botoes, e)
+        self.de_cartoes("Início", "Tocados há pouco", c, botoes, e)
     }
 
     fn ajustes(&self, e: &Enviar) -> View {
@@ -749,125 +829,193 @@ impl Janela {
             ("Amarelas", CorDaLegenda::Amarela),
             ("Azuis", CorDaLegenda::Azul),
         ];
-        let secao = |t: &str| {
-            texto(t, CORPO)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .margin(Thickness::new(0.0, 16.0, 0.0, 4.0))
-        };
-        let mut v = Vec::new();
+        let (d, estado) = (&self.dados, &self.atualizacao);
+        let desenho = |g: &str| icone(g, 20.0);
+        let mut v = vec![keyed("titulo", titulo("Ajustes"))];
         for (t, nome_do_grupo, somar) in [
             (Tipo::Musica, "Pastas de músicas", "Adicionar pasta de músicas"),
             (Tipo::Video, "Pastas de vídeos", "Adicionar pasta de vídeos"),
         ] {
             v.push(keyed(nome_do_grupo, secao(nome_do_grupo)));
             for p in self.pastas(t) {
-                let nome = p.display().to_string();
+                let caminho = p.display().to_string();
+                // A raiz de um disco não tem nome.
+                let nome = p
+                    .file_name()
+                    .map_or(caminho.clone(), |n| n.to_string_lossy().into_owned());
                 v.push(keyed(
-                    format!("{nome_do_grupo}|{nome}"),
-                    cartao().padding(Thickness::new(16.0, 8.0, 8.0, 8.0)).content(
-                        Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
-                            linha(&nome, CORPO),
-                            Border::new().grid_column(1).content(botao_icone(
-                                glifo::FECHAR,
-                                "Tirar da biblioteca",
-                                ao(e, Acao::TirarPasta(t, p)),
-                            )),
-                        )),
+                    format!("{nome_do_grupo}|{caminho}"),
+                    ajuste(
+                        desenho(glifo::PASTA),
+                        &nome,
+                        &caminho,
+                        botao_icone(
+                            glifo::FECHAR,
+                            &format!("Tirar {nome} da biblioteca"),
+                            ao(e, Acao::TirarPasta(t, p)),
+                        ),
                     ),
                 ));
             }
             v.push(keyed(
                 somar,
-                Button::new()
-                    .on_click(ao(e, Acao::EscolherPasta(t)))
-                    .automation_name(somar)
-                    .content(rotulado(glifo::SOMAR, "Adicionar pasta")),
+                ajuste(
+                    desenho(glifo::SOMAR),
+                    somar,
+                    "",
+                    Button::new()
+                        .automation_name(somar)
+                        .on_click(ao(e, Acao::EscolherPasta(t)))
+                        .content("Adicionar"),
+                ),
             ));
         }
+        v.push(keyed("t-biblioteca", secao("Biblioteca")));
         v.push(keyed(
             "atualizar",
-            Button::new()
-                .is_enabled(!self.lendo)
-                .on_click(ao(e, Acao::Atualizar))
-                .automation_name("Procurar mudanças nas pastas")
-                .content(rotulado(
-                    glifo::ATUALIZAR,
-                    if self.lendo {
-                        "Lendo as pastas…"
-                    } else {
-                        "Procurar mudanças nas pastas"
-                    },
-                )),
+            ajuste(
+                desenho(glifo::ATUALIZAR),
+                "Procurar mudanças nas pastas",
+                if self.lendo {
+                    "Lendo as pastas…"
+                } else {
+                    "O app já procura sozinho ao abrir"
+                },
+                Button::new()
+                    .is_enabled(!self.lendo)
+                    .automation_name("Procurar mudanças nas pastas")
+                    .on_click(ao(e, Acao::Atualizar))
+                    .content("Procurar"),
+            ),
         ));
-        v.push(keyed("t-tema", secao("Aparência")));
-        v.push(keyed("tema", escolha("Tema", &TEMAS, self.dados.tema, e, Acao::Tema)));
-        let cor = self.dados.cor;
-        v.push(keyed("cor", escolha("Cor de destaque", &CORES, cor, e, Acao::Cor)));
+
+        v.push(keyed("t-aparencia", secao("Aparência")));
+        v.push(keyed(
+            "tema",
+            ajuste(
+                desenho(glifo::TEMA),
+                "Tema",
+                "",
+                escolha("Tema", &TEMAS, d.tema, e, Acao::Tema).width(180.0),
+            ),
+        ));
+        v.push(keyed(
+            "cor",
+            ajuste(
+                desenho(glifo::COR),
+                "Cor de destaque",
+                "",
+                escolha("Cor de destaque", &CORES, d.cor, e, Acao::Cor).width(180.0),
+            ),
+        ));
+
         v.push(keyed("t-legendas", secao("Legendas")));
         v.push(keyed(
             "tamanho-legenda",
-            escolha(
+            ajuste(
+                desenho(glifo::TAMANHO_DA_LETRA),
                 "Tamanho das letras",
-                &TAMANHOS,
-                self.dados.legenda,
-                e,
-                Acao::TamanhoDaLegenda,
+                "",
+                escolha("Tamanho das letras", &TAMANHOS, d.legenda, e, Acao::TamanhoDaLegenda).width(180.0),
             ),
         ));
         v.push(keyed(
             "cor-legenda",
-            escolha(
+            ajuste(
+                desenho(glifo::COR_DA_LETRA),
                 "Cor das letras",
-                &LETRAS,
-                self.dados.cor_da_legenda,
-                e,
-                Acao::CorDaLegenda,
+                "",
+                escolha("Cor das letras", &LETRAS, d.cor_da_legenda, e, Acao::CorDaLegenda).width(180.0),
             ),
         ));
+
         v.push(keyed("t-privacidade", secao("Privacidade")));
         v.push(keyed(
             "lembrar",
-            ToggleSwitch::new()
-                .is_on(self.dados.lembrar)
-                .automation_name("Lembrar o que foi tocado")
-                .on_content("Lembrar o que foi tocado e onde cada vídeo parou")
-                .off_content("Não guardar nada do que é tocado")
-                .on_toggled(e.callback(|sim: bool| Message::Acao(Acao::Lembrar(sim)))),
+            ajuste(
+                desenho(glifo::HISTORICO),
+                "Lembrar o que foi tocado",
+                "Mostra os últimos no Início e continua cada vídeo de onde parou. Desligar apaga o que foi guardado.",
+                chave("Lembrar o que foi tocado", d.lembrar, true, e, Acao::Lembrar),
+            ),
         ));
         v.push(keyed(
             "capas",
-            ToggleSwitch::new()
-                .is_on(self.dados.capas_online)
-                .automation_name("Buscar na internet as capas que faltam")
-                .on_content("Buscar as capas que faltam: o artista e o álbum são enviados ao MusicBrainz")
-                .off_content("Usar só as capas que estão nos arquivos")
-                .on_toggled(e.callback(|sim: bool| Message::Acao(Acao::CapasOnline(sim)))),
+            ajuste(
+                desenho(glifo::ALBUM),
+                "Buscar na internet as capas que faltam",
+                "O nome do artista e o do álbum são enviados ao MusicBrainz",
+                chave(
+                    "Buscar na internet as capas que faltam",
+                    d.capas_online,
+                    true,
+                    e,
+                    Acao::CapasOnline,
+                ),
+            ),
         ));
+
         v.push(keyed("t-sobre", secao("Sobre")));
+        let instalado = atualizacao::instalado();
+        v.push(keyed(
+            "sozinho",
+            ajuste(
+                desenho(glifo::VERSAO),
+                "Atualizar sozinho",
+                atualizacao::explicacao(),
+                chave(
+                    "Atualizar sozinho",
+                    d.atualizar && instalado,
+                    instalado,
+                    e,
+                    Acao::AtualizarSozinho,
+                ),
+            ),
+        ));
         v.push(keyed(
             "sobre",
-            texto(
-                concat!(
-                    "SharkMediaPlayer ",
-                    env!("CARGO_PKG_VERSION"),
-                    ". O app só usa a internet para as capas que faltam e para os endereços que você abre."
-                ),
-                CORPO,
-            )
-            .text_wrapping(TextWrapping::Wrap)
-            .opacity(0.8),
+            ajuste(
+                marca(20.0),
+                &format!("SharkMediaPlayer {}", atualizacao::ATUAL),
+                &estado.texto().unwrap_or_else(|| {
+                    "O app só usa a internet para se atualizar, para as capas que faltam e para os endereços que \
+                     você abre"
+                        .into()
+                }),
+                Button::new()
+                    .is_enabled(!estado.ocupado())
+                    .on_click(ao(e, Acao::AtualizarApp))
+                    .content(estado.botao()),
+            ),
         ));
-        Self::com_cabecalho(
-            self.cabecalho("Ajustes", "", Vec::new()),
-            rolagem(
-                StackPanel::new()
-                    .spacing(8.0)
-                    .max_width(760.0)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .margin(Thickness::new(MARGEM, 0.0, MARGEM, 24.0))
-                    .keyed_children(v),
-            )
-            .into(),
+        // Uma coluna no meio, como nas Configurações do Windows: em toda a largura de uma tela grande, os controles
+        // ficariam longe dos nomes.
+        let largura = self.largura().min(LARGURA_DOS_AJUSTES).floor();
+        // Alinhada pela própria rolagem, a coluna pode cair em meio pixel, e o texto fica embaçado; dentro da
+        // grade, a posição é arredondada.
+        rolagem(
+            Grid::new().children((StackPanel::new()
+                .spacing(4.0)
+                .width(largura)
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .margin(Thickness::new(MARGEM, 24.0, MARGEM, 36.0))
+                .keyed_children(v),)),
         )
+        .into()
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn cartoes_enchem_a_linha() {
+        let v = [168.0, 168.0, 168.0, 240.0, 168.0];
+        // Três capas somam 584; o vídeo passa para a linha de baixo.
+        assert_eq!(em_linhas(v.into_iter(), 600.0), [0..3, 3..5]);
+        assert_eq!(em_linhas(v.into_iter(), 583.0), [0..2, 2..4, 4..5]);
+        assert_eq!(em_linhas(v.into_iter(), 100.0).len(), 5);
+        assert!(em_linhas([].into_iter(), 600.0).is_empty());
     }
 }

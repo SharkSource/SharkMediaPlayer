@@ -14,6 +14,8 @@ type Pedido = (PathBuf, Box<dyn Fn(Option<Bytes>) + Send>);
 
 /// Quantas ficam na memória.
 const GUARDADAS: usize = 160;
+/// E quanto podem ocupar juntas, em bytes: há capas de vários megabytes.
+const MEMORIA: usize = 24 << 20;
 
 static ONLINE: AtomicBool = AtomicBool::new(false);
 static PRONTAS: LazyLock<Mutex<HashMap<PathBuf, Option<Bytes>>>> = LazyLock::new(Mutex::default);
@@ -22,7 +24,8 @@ static PEDIDOS: LazyLock<Mutex<Sender<Pedido>>> = LazyLock::new(|| {
         let c = pronta(&p).unwrap_or_else(|| {
             let c = match biblioteca::tipo(&p) {
                 _ if biblioteca::endereco(&p) => None,
-                Some(Tipo::Video) => casca::miniatura(&p, 480),
+                Some(Tipo::Video) if !biblioteca::na_nuvem(&p) => casca::miniatura(&p, 480),
+                Some(Tipo::Video) => None,
                 _ => biblioteca::capa(&p),
             };
             guardar(p.clone(), c.map(Bytes::from))
@@ -55,7 +58,8 @@ fn fila(cada: impl Fn(Pedido) + Send + 'static) -> Mutex<Sender<Pedido>> {
 
 fn guardar(p: PathBuf, c: Option<Bytes>) -> Option<Bytes> {
     let mut v = trancar(&PRONTAS);
-    if v.len() >= GUARDADAS {
+    let ocupam: usize = v.values().chain([&c]).flatten().map(|c| c.len()).sum();
+    if v.len() >= GUARDADAS || ocupam > MEMORIA {
         v.clear();
     }
     v.insert(p, c.clone());
@@ -64,8 +68,9 @@ fn guardar(p: PathBuf, c: Option<Bytes>) -> Option<Bytes> {
 
 /// Liga ou desliga a busca na internet; as que faltavam são procuradas quando aparecerem de novo.
 pub fn online(sim: bool) {
-    ONLINE.store(sim, Relaxed);
-    trancar(&PRONTAS).retain(|_, c| c.is_some());
+    if ONLINE.swap(sim, Relaxed) != sim {
+        trancar(&PRONTAS).retain(|_, c| c.is_some());
+    }
 }
 
 /// `Some(None)` é um arquivo já lido e sem capa.

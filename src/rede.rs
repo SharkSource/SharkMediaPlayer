@@ -1,5 +1,6 @@
-//! A única consulta que o app faz por conta própria: a capa de um álbum que não a traz no arquivo. O nome do
-//! artista e o do álbum vão para o MusicBrainz, e a imagem vem do Cover Art Archive. Desliga-se em *Ajustes*.
+//! A capa de um álbum que não a traz no arquivo. O nome do artista e o do álbum vão para o MusicBrainz, e a
+//! imagem vem do Cover Art Archive. Desliga-se em *Ajustes*. Fora a atualização do app (`atualizacao.rs`), é a
+//! única consulta feita sem pedir.
 
 use crate::{biblioteca, dados, trancar};
 use serde_json::Value;

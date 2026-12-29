@@ -48,6 +48,12 @@ pub mod glifo {
     pub const ESQUERDA: &str = "\u{E76B}";
     pub const DIREITA: &str = "\u{E76C}";
     pub const BUSCA: &str = "\u{E721}";
+    pub const TEMA: &str = "\u{E771}";
+    pub const COR: &str = "\u{E790}";
+    pub const TAMANHO_DA_LETRA: &str = "\u{E8E9}";
+    pub const COR_DA_LETRA: &str = "\u{E8D3}";
+    pub const HISTORICO: &str = "\u{E81C}";
+    pub const VERSAO: &str = "\u{E895}";
 }
 
 pub fn texto(t: impl AsRef<str>, tamanho: f64) -> TextBlock {
@@ -79,6 +85,28 @@ pub fn titulo(t: impl AsRef<str>) -> TextBlock {
 
 pub fn icone(g: &str, tamanho: f64) -> FontIcon {
     FontIcon::new().glyph(g).font_size(tamanho)
+}
+
+/// O ícone do app.
+pub fn marca(tamanho: f64) -> Image {
+    Image::new()
+        .source_data(EncodedImage::from_static(include_bytes!(
+            "../../assets/sharkmediaplayer-mini.png"
+        )))
+        .width(tamanho)
+        .height(tamanho)
+}
+
+/// Título de um grupo de ajustes.
+pub fn secao(t: &str) -> TextBlock {
+    texto(t, CORPO)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .margin(Thickness::new(0.0, 24.0, 0.0, 4.0))
+}
+
+/// Texto de várias linhas, mais discreto.
+pub fn explicacao(t: impl AsRef<str>) -> TextBlock {
+    texto(t, LEGENDA).opacity(0.75).text_wrapping(TextWrapping::Wrap)
 }
 
 /// Botão discreto só com ícone; `nome` aparece na dica e nos leitores de tela.
@@ -122,6 +150,11 @@ pub fn rolagem(c: impl Into<View>) -> ScrollView {
     ScrollView::new()
         .horizontal_scroll_bar_visibility(ScrollingScrollBarVisibility::Hidden)
         .content(c)
+}
+
+/// O botão principal de um lugar, na cor de destaque.
+pub fn forte() -> Button {
+    Button::new().style(ButtonStyle::Accent)
 }
 
 /// Mensagem no meio da página, quando não há o que mostrar.

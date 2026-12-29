@@ -19,6 +19,10 @@ transmissão para a TV. Sem conta, sem IA e sem propaganda.
 Requer o Windows 11 de 64 bits. O programa não tem assinatura digital, então o Windows pode exibir um aviso na primeira
 vez. As somas SHA-256 acompanham cada versão.
 
+O app se atualiza sozinho: procura a versão nova no GitHub uma vez por dia, confere a soma do que baixou e instala
+quando está fechado. Dá para desligar em *Ajustes*. A cópia do zip não se atualiza sozinha; lá, o botão *Procurar
+atualização* abre a página de download.
+
 ## O que faz
 
 - Biblioteca de músicas, álbuns, artistas e vídeos das suas pastas, com busca.
@@ -59,11 +63,13 @@ vez. As somas SHA-256 acompanham cada versão.
 ## Privacidade
 
 Listas, configurações, o índice da biblioteca e as capas ficam só no seu computador, em `%LOCALAPPDATA%\SharkMediaPlayer`.
-A internet é usada em dois casos:
+A internet é usada em três casos:
 
 - **Capas que faltam:** o nome do artista e o do álbum vão para o [MusicBrainz](https://musicbrainz.org), e a imagem vem do
   [Cover Art Archive](https://coverartarchive.org). Dá para desligar em *Ajustes*.
 - **Endereços** que você mesmo abre.
+- **Atualização:** o app pergunta ao GitHub qual é a versão mais recente e baixa o instalador. Dá para desligar em
+  *Ajustes*.
 
 A transmissão acontece dentro da rede local: só o aparelho escolhido busca o arquivo que está tocando, e só enquanto ela dura.
 

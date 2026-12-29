@@ -1,5 +1,6 @@
 //! Núcleo do SharkMediaPlayer, sem nada de WinUI: biblioteca, fila, listas, dados e motor.
 
+pub mod atualizacao;
 pub mod biblioteca;
 pub mod casca;
 pub mod dados;

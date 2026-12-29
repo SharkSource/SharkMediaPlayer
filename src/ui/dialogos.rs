@@ -210,6 +210,7 @@ impl Janela {
                 Some(g) => Acao::Ganhos(g),
                 None => Acao::Equalizador,
             })
+            .header("Predefinição")
             .is_enabled(ligado),
             StackPanel::new()
                 .orientation(Orientation::Horizontal)

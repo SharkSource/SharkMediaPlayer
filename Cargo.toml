@@ -1,6 +1,6 @@
 [package]
 name = "sharkmediaplayer"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Player de músicas e vídeos para Windows, em Rust e WinUI 3"
 license-file = "LICENSE.md"
@@ -19,8 +19,12 @@ path = "src/main.rs"
 windows-reactor = "0.101"
 windows-core = "0.101"
 windows-future = "0.101"
+windows-collections = "0.101"
+windows-reference = "0.101"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A soma do instalador baixado; veja src/atualizacao.rs
+sha2 = "0.10"
 # Tags e capas de música, sem depender do Windows
 lofty = "0.26"
 # Só para as capas que faltam; veja src/rede.rs
@@ -46,6 +50,7 @@ features = [
     "Storage",
     "Storage_FileProperties",
     "Storage_Streams",
+    "UI",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -54,13 +59,16 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Networking_HttpServer",
+    "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Storage_EnhancedStorage",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
+    "Win32_System_Threading",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_UI_HiDpi",

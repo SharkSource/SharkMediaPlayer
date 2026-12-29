@@ -5,8 +5,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 SharkMediaPlayer é um player de músicas e vídeos para Windows em Rust e WinUI 3 (`windows-reactor`), com as funções do
 Reprodutor Multimídia do Windows 11 e a identidade da família Shark (SharkTV, SharkFotos e SharkAgent, nas pastas ao lado).
 
-**Fora do projeto, por decisão do dono:** IA, serviços externos e publicação em outros serviços. Só há duas exceções,
-autorizadas por ele: capas que faltam (`rede.rs`, MusicBrainz e Cover Art Archive) e abrir um endereço digitado. O nome, o ícone, os textos e o desenho são próprios: não copie os da Microsoft.
+**Fora do projeto, por decisão do dono:** IA, serviços externos e publicação em outros serviços. Só há três exceções,
+autorizadas por ele: capas que faltam (`rede.rs`, MusicBrainz e Cover Art Archive), abrir um endereço digitado e a
+atualização do app (`atualizacao.rs`, GitHub, o mesmo arquivo dos outros SharkApps, menos a parte "Deste app"). O nome, o ícone, os textos e o desenho são próprios: não copie os da Microsoft.
 
 ## Comandos
 
@@ -59,6 +60,8 @@ do `update`.
 
 ## Cuidados
 
+- Duas janelas podem estar abertas, e o arquivo de dados é um só: mude-o sempre por `Dados::mudar`, que lê de novo o que
+  a outra gravou.
 - O item de uma `Faixa` pode ser um endereço (`biblioteca::endereco`): não o trate como arquivo nem o guarde nos recentes.
 - `Slider`, `ComboBox`, `ToggleSwitch` e a navegação avisam também quando é o app que muda o valor: compare com o atual.
 - `.menu()` e `.tooltip()` vêm por último na cadeia, porque devolvem `View`.
