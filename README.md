@@ -35,6 +35,7 @@ atualização* abre a página de download.
 - Brilho, contraste, cor e nitidez do vídeo.
 - Endereços de vídeo ou música da internet.
 - Tela cheia, janela pequena por cima das outras e teclas de mídia do Windows.
+- Saída de som à escolha em *Ajustes*, sem mudar a do Windows.
 - Lembra onde cada vídeo parou, o que pode ser desligado em *Ajustes*.
 
 | Tecla | Efeito |

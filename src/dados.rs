@@ -3,6 +3,7 @@
 use crate::biblioteca::endereco;
 use crate::equalizador::Ganhos;
 use crate::fila::Repetir;
+use crate::motor::Saida;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -70,6 +71,8 @@ pub struct Dados {
     /// De 0 a 1.
     pub volume: f64,
     pub mudo: bool,
+    /// Nada é a padrão do Windows.
+    pub saida: Option<Saida>,
     pub aleatoria: bool,
     pub repetir: Repetir,
     /// Procurar versão nova uma vez por dia e instalar com o app fechado.
@@ -97,6 +100,7 @@ impl Default for Dados {
             juntas: true,
             volume: 1.0,
             mudo: false,
+            saida: None,
             aleatoria: false,
             repetir: Repetir::Nada,
             atualizar: true,
@@ -162,6 +166,7 @@ impl Dados {
                 *self = Self {
                     volume: self.volume,
                     mudo: self.mudo,
+                    saida: self.saida.take(),
                     aleatoria: self.aleatoria,
                     repetir: self.repetir,
                     equalizador: self.equalizador,

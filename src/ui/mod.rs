@@ -15,7 +15,7 @@ use nucleo::dados::{Cor, CorDaLegenda, Dados, Lista, Tema};
 use nucleo::equalizador::{self, Ganhos};
 use nucleo::fila::Fila;
 use nucleo::listas;
-use nucleo::motor::{Aviso, Estado, Motor, Pedido};
+use nucleo::motor::{Aviso, Estado, Motor, Pedido, Saida};
 use nucleo::pintor::Imagem;
 use nucleo::transmissao::Procura;
 use std::cell::{Cell, RefCell};
@@ -124,6 +124,7 @@ pub enum Acao {
     Repetir,
     Mudo,
     Volume(f64),
+    Saida(Option<Saida>),
     Velocidade(f64),
     Audio(usize),
     Legenda(Option<usize>),
@@ -223,6 +224,8 @@ pub struct Janela {
 
     fila: Fila<Arc<Faixa>>,
     motor: Option<Motor>,
+    /// As saídas de som conectadas.
+    saidas: Vec<Saida>,
     /// O número do pedido atual no motor.
     vez: u64,
     /// O arquivo já abriu, e a posição dele vale.
@@ -301,6 +304,7 @@ impl Component for Janela {
             a_guardar: None,
             fila,
             motor: motor.ok(),
+            saidas: Vec::new(),
             vez: 0,
             aberto: false,
             estado: Estado::default(),
@@ -330,6 +334,7 @@ impl Component for Janela {
             atualizacao: atualizacao::Estado::default(),
         };
         j.acertar_volume();
+        j.acertar_saida();
         j.acertar_equalizador();
         capas::online(j.dados.capas_online);
         if let Err(e) = cor::pintar(j.dados.cor == Cor::Shark) {
@@ -422,10 +427,11 @@ impl Component for Janela {
                 }
             }
             Message::Motor(n, a) => {
-                // Teclas de mídia valem sempre; o resto, só se for do arquivo atual.
+                // Teclas de mídia e saídas de som valem sempre; o resto, só se for do arquivo atual.
                 match a {
                     Aviso::Proxima => self.agir(Acao::Proxima, context),
                     Aviso::Anterior => self.agir(Acao::Anterior, context),
+                    Aviso::Saidas(v) => self.saidas = v,
                     a if n == self.vez => self.do_motor(a, context),
                     _ => {}
                 }
@@ -644,6 +650,10 @@ impl Janela {
                     self.mudar_dados(|d| d.cor = c, context);
                     self.pintar(context);
                 }
+            }
+            Acao::Saida(s) => {
+                self.mudar_dados(|d| d.saida = s, context);
+                self.acertar_saida();
             }
             Acao::TamanhoDaLegenda(t) => self.mudar_dados(|d| d.legenda = t, context),
             Acao::CorDaLegenda(c) => self.mudar_dados(|d| d.cor_da_legenda = c, context),
@@ -1187,7 +1197,7 @@ impl Janela {
                 self.acertar_estado(context);
             }
             Aviso::NaoTransmitiu(t) => self.avisar(InfoBarSeverity::Error, t, context),
-            Aviso::Proxima | Aviso::Anterior => {}
+            Aviso::Proxima | Aviso::Anterior | Aviso::Saidas(_) => {}
         }
     }
 
@@ -1225,6 +1235,12 @@ impl Janela {
     fn acertar_volume(&self) {
         if let Some(m) = &self.motor {
             m.volume(self.dados.volume, self.dados.mudo || self.calado());
+        }
+    }
+
+    fn acertar_saida(&self) {
+        if let Some(m) = &self.motor {
+            m.saida(self.dados.saida.as_ref().map(|s| s.id.clone()));
         }
     }
 

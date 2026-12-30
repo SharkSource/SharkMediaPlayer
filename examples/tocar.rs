@@ -17,6 +17,19 @@ fn main() {
     let (envia, recebe) = mpsc::channel();
     let m = Motor::novo(move |n, a| _ = envia.send((n, a))).unwrap();
     m.volume(0.0, true);
+    // `SHARK_SAIDA` escolhe a saída de som por uma parte do nome.
+    let todas = recebe.recv_timeout(Duration::from_secs(5)).map(|x| x.1);
+    let Ok(Aviso::Saidas(todas)) = todas else {
+        panic!("sem a lista de saídas de som: {todas:?}");
+    };
+    println!("saídas: {:?}", todas.iter().map(|s| &s.nome).collect::<Vec<_>>());
+    if let Ok(nome) = env::var("SHARK_SAIDA") {
+        let s = todas
+            .iter()
+            .find(|s| s.nome.contains(&nome))
+            .expect("saída desconhecida");
+        m.saida(Some(s.id.clone()));
+    }
     m.girar(giro);
     m.preencher(env::var_os("SHARK_PREENCHER").is_some());
     // `SHARK_IMAGEM="brilho,contraste,cor,nitidez"`.

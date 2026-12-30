@@ -6,9 +6,12 @@ use crate::pintor::Imagem;
 use crate::tela::Tela;
 use crate::transmissao::{Evento, Ligacao, Midia};
 use crate::{equalizador, trancar};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+use windows::Devices::Enumeration::{DeviceClass, DeviceInformation, DeviceInformationUpdate, DeviceWatcher};
 use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
 use windows::Media::Core::{MediaSource, TimedMetadataTrack, TimedTextCue, TimedTextSource};
 use windows::Media::MediaPlaybackType;
@@ -36,6 +39,17 @@ pub enum Aviso {
     Transmitiu(String),
     /// O aparelho escolhido não aceitou a transmissão.
     NaoTransmitiu(String),
+    /// As saídas de som conectadas, por nome: ao abrir e quando uma liga ou desliga.
+    Saidas(Vec<Saida>),
+}
+
+/// Uma caixa de som, um fone ou um monitor com som.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saida {
+    /// O código do Windows, que continua o mesmo ao desligar e ligar.
+    pub id: String,
+    /// Guardado também, para dizer qual é a que está desconectada.
+    pub nome: String,
 }
 
 /// O que tocar e o que o Windows mostra sobre isso.
@@ -68,20 +82,38 @@ struct Transmissao {
     ligacao: Option<Ligacao>,
 }
 
+/// Quanto o primeiro arquivo espera o Windows dizer quais saídas existem, para não começar na errada.
+const ESPERA_DAS_SAIDAS: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct Saidas {
+    ligadas: Vec<DeviceInformation>,
+    /// O Windows já disse todas.
+    completas: bool,
+    /// A que o usuário escolheu; nada é a padrão do Windows.
+    escolhida: Option<String>,
+    /// A que o player recebeu.
+    em_uso: Option<String>,
+}
+
 struct Dentro {
     player: MediaPlayer,
+    saidas: Mutex<Saidas>,
+    saidas_prontas: Condvar,
     tela: Tela,
     ao: Ao,
     /// O número do pedido atual: o que chega de um pedido antigo é ignorado.
     vez: AtomicU64,
     item: Mutex<Option<MediaPlaybackItem>>,
+    /// Como estava e em que velocidade, enquanto o arquivo é reaberto em outra saída de som.
+    reabrindo: Mutex<Option<(Estado, f64)>>,
     transmissao: Mutex<Transmissao>,
     pedido: Mutex<Pedido>,
     /// A legenda mostrada, e os avisos ligados nela.
     legenda: Mutex<Option<(usize, TimedMetadataTrack, [i64; 2])>>,
 }
 
-pub struct Motor(Arc<Dentro>);
+pub struct Motor(Arc<Dentro>, Option<DeviceWatcher>);
 
 const SEGUNDO: f64 = 1e7;
 
@@ -96,10 +128,13 @@ impl Motor {
     pub fn novo(ao: impl Fn(u64, Aviso) + Send + Sync + 'static) -> Result<Self> {
         let d = Arc::new(Dentro {
             player: MediaPlayer::new()?,
+            saidas: Mutex::default(),
+            saidas_prontas: Condvar::new(),
             tela: Tela::nova()?,
             ao: Arc::new(ao),
             vez: AtomicU64::new(0),
             item: Mutex::new(None),
+            reabrindo: Mutex::new(None),
             transmissao: Mutex::default(),
             pedido: Mutex::default(),
             legenda: Mutex::new(None),
@@ -131,7 +166,15 @@ impl Motor {
             if let Some(d) = fraco.upgrade() {
                 let s = d.player.PlaybackSession()?;
                 d.tela.video((s.NaturalVideoWidth()?, s.NaturalVideoHeight()?));
-                d.avisar(Aviso::Abriu);
+                // O mesmo arquivo, em outra saída de som: para o app, ele nunca fechou.
+                let voltou = trancar(&d.reabrindo).take();
+                d.avisar(match voltou {
+                    Some((_, velocidade)) => {
+                        s.SetPlaybackRate(velocidade)?;
+                        Aviso::Mudou
+                    }
+                    None => Aviso::Abriu,
+                });
             }
             Ok(())
         }))?;
@@ -139,6 +182,7 @@ impl Motor {
         p.MediaFailed(&TypedEventHandler::new(move |_, a: Ref<MediaPlayerFailedEventArgs>| {
             if let Some(d) = fraco.upgrade() {
                 let codigo = a.ok()?.ExtendedErrorCode()?;
+                *trancar(&d.reabrindo) = None;
                 d.avisar(Aviso::Falhou(codigo.message()));
             }
             Ok(())
@@ -169,7 +213,20 @@ impl Motor {
             f();
             Ok(())
         }))?;
-        Ok(Self(d))
+        // Sem a lista, o som continua saindo pela padrão.
+        let vigia = Dentro::vigiar_saidas(&d).ok();
+        if vigia.is_none() {
+            trancar(&d.saidas).completas = true;
+        }
+        Ok(Self(d, vigia))
+    }
+
+    /// O código de uma das saídas de `Aviso::Saidas`, ou nada para a padrão do Windows. Vale na hora; enquanto ela
+    /// estiver desconectada, vale a padrão.
+    pub fn saida(&self, id: Option<String>) {
+        let mut s = trancar(&self.0.saidas);
+        s.escolhida = id;
+        self.0.acertar_saida(&mut s);
     }
 
     pub fn tela(&self) -> &Tela {
@@ -198,6 +255,7 @@ impl Motor {
         let mut item = trancar(&self.0.item);
         _ = self.0.player.SetSource(None);
         *item = None;
+        *trancar(&self.0.reabrindo) = None;
         self.0.tela.apagar();
     }
 
@@ -379,6 +437,9 @@ impl Motor {
 
 impl Drop for Motor {
     fn drop(&mut self) {
+        if let Some(v) = &self.1 {
+            _ = v.Stop();
+        }
         self.0.vez.fetch_add(1, SeqCst);
         let l = trancar(&self.0.transmissao).ligacao.take();
         if let Some(l) = l {
@@ -391,6 +452,124 @@ impl Drop for Motor {
 impl Dentro {
     fn avisar(&self, a: Aviso) {
         (self.ao)(self.vez.load(SeqCst), a);
+    }
+
+    /// Os avisos do Windows chegam de outras threads: primeiro um por saída, depois só o que mudar.
+    fn vigiar_saidas(este: &Arc<Self>) -> Result<DeviceWatcher> {
+        let v = DeviceInformation::CreateWatcherDeviceClass(DeviceClass::AudioRender)?;
+        let mudar = |f: fn(&mut Saidas, Option<&DeviceInformationUpdate>) -> Result<()>| {
+            let fraco = Arc::downgrade(este);
+            move |u: Option<&DeviceInformationUpdate>| match fraco.upgrade() {
+                Some(d) => d.saidas_mudaram(|s| f(s, u)),
+                None => Ok(()),
+            }
+        };
+        let fraco = Arc::downgrade(este);
+        v.Added(&TypedEventHandler::new(move |_, i: Ref<DeviceInformation>| {
+            let i = i.ok()?.clone();
+            match fraco.upgrade() {
+                Some(d) => d.saidas_mudaram(|s| {
+                    s.ligadas.push(i);
+                    Ok(())
+                }),
+                None => Ok(()),
+            }
+        }))?;
+        let f = mudar(|s, u| {
+            if let Some(u) = u {
+                let id = u.Id()?;
+                s.ligadas.retain(|i| i.Id().is_ok_and(|x| x != id));
+            }
+            Ok(())
+        });
+        v.Removed(&TypedEventHandler::new(move |_, u: Ref<DeviceInformationUpdate>| {
+            f(u.as_ref())
+        }))?;
+        // Sem esta, o Windows não avisa das outras duas.
+        let f = mudar(|s, u| {
+            if let Some(u) = u {
+                let id = u.Id()?;
+                if let Some(i) = s.ligadas.iter().find(|i| i.Id().is_ok_and(|x| x == id)) {
+                    i.Update(u)?;
+                }
+            }
+            Ok(())
+        });
+        v.Updated(&TypedEventHandler::new(move |_, u: Ref<DeviceInformationUpdate>| {
+            f(u.as_ref())
+        }))?;
+        let f = mudar(|s, _| {
+            s.completas = true;
+            Ok(())
+        });
+        v.EnumerationCompleted(&TypedEventHandler::new(move |_, _| f(None)))?;
+        v.Start()?;
+        Ok(v)
+    }
+
+    fn saidas_mudaram(&self, f: impl FnOnce(&mut Saidas) -> Result<()>) -> Result<()> {
+        let mut s = trancar(&self.saidas);
+        f(&mut s)?;
+        if !s.completas {
+            return Ok(());
+        }
+        self.acertar_saida(&mut s);
+        let uma = |i: &DeviceInformation| -> Result<Saida> {
+            Ok(Saida {
+                id: i.Id()?.to_string_lossy(),
+                nome: i.Name()?.to_string_lossy(),
+            })
+        };
+        let mut v: Vec<Saida> = s.ligadas.iter().filter_map(|i| uma(i).ok()).collect();
+        drop(s);
+        self.saidas_prontas.notify_all();
+        v.sort_by_cached_key(|s| (s.nome.to_lowercase(), s.id.clone()));
+        self.avisar(Aviso::Saidas(v));
+        Ok(())
+    }
+
+    fn acertar_saida(&self, s: &mut Saidas) {
+        if !s.completas {
+            return;
+        }
+        let certa = s
+            .escolhida
+            .as_ref()
+            .and_then(|e| s.ligadas.iter().find(|i| i.Id().is_ok_and(|x| x == e.as_str())));
+        let id = certa.and(s.escolhida.clone());
+        if id != s.em_uso && self.trocar_saida(certa).is_ok() {
+            s.em_uso = id;
+        }
+    }
+
+    /// Com um arquivo aberto, o player falha se a taxa de som da saída nova é outra: ele é reaberto no mesmo ponto.
+    fn trocar_saida(&self, saida: Option<&DeviceInformation>) -> Result<()> {
+        let item = trancar(&self.item);
+        let Some(item) = item.as_ref() else {
+            return self.player.SetAudioDevice(saida);
+        };
+        let velocidade = self.player.PlaybackSession()?.PlaybackRate()?;
+        // Uma troca logo depois da outra volta ao ponto da primeira.
+        let (antes, velocidade) = match *trancar(&self.reabrindo) {
+            Some(r) => r,
+            None => (self.daqui()?, velocidade),
+        };
+        *trancar(&self.reabrindo) = Some((antes, velocidade));
+        self.player.SetSource(None)?;
+        let trocou = self.player.SetAudioDevice(saida);
+        self.player.SetSource(item)?;
+        // Uma transmissão ao vivo da internet não tem para onde ir.
+        _ = self.ir_para(antes.posicao);
+        if antes.tocando {
+            self.player.Play()?;
+        }
+        trocou
+    }
+
+    fn esperar_saidas(&self) {
+        let falta = |s: &mut Saidas| s.escolhida.is_some() && !s.completas;
+        let s = trancar(&self.saidas);
+        _ = self.saidas_prontas.wait_timeout_while(s, ESPERA_DAS_SAIDAS, falta);
     }
 
     fn ir_para(&self, s: f64) -> Result<()> {
@@ -484,6 +663,7 @@ impl Dentro {
             d.MusicProperties()?.SetArtist(&detalhe)?;
         }
         item.ApplyDisplayProperties(&d)?;
+        self.esperar_saidas();
         let mut atual = trancar(&self.item);
         // Outro arquivo foi pedido enquanto este abria.
         if self.vez.load(SeqCst) != n {
@@ -491,6 +671,7 @@ impl Dentro {
         }
         self.soltar_legenda();
         self.tela.apagar();
+        *trancar(&self.reabrindo) = None;
         self.player.SetSource(&item)?;
         *atual = Some(item);
         trancar(&self.pedido).clone_from(p);
@@ -501,25 +682,33 @@ impl Dentro {
     }
 
     fn estado(&self) -> Result<Estado> {
+        let aqui = match *trancar(&self.reabrindo) {
+            Some((antes, _)) => antes,
+            None => self.daqui()?,
+        };
+        let longe = trancar(&self.transmissao).ligacao.as_ref().map(Ligacao::estado);
+        Ok(match longe {
+            Some((tocando, posicao, total)) => Estado {
+                tocando,
+                posicao,
+                total: if total > 0.0 { total } else { aqui.total },
+                ..aqui
+            },
+            None => aqui,
+        })
+    }
+
+    /// O estado do player deste computador, mesmo durante uma transmissão.
+    fn daqui(&self) -> Result<Estado> {
         let s = self.player.PlaybackSession()?;
         let segundos = |t: TimeSpan| t.duration as f64 / SEGUNDO;
-        let longe = trancar(&self.transmissao).ligacao.as_ref().map(Ligacao::estado);
-        let aqui = segundos(s.NaturalDuration()?);
-        let (tocando, posicao, total) = match longe {
-            Some((t, p, d)) => (t, p, if d > 0.0 { d } else { aqui }),
-            None => (
-                matches!(
-                    s.PlaybackState()?,
-                    MediaPlaybackState::Playing | MediaPlaybackState::Buffering | MediaPlaybackState::Opening
-                ),
-                segundos(s.Position()?),
-                aqui,
-            ),
-        };
         Ok(Estado {
-            tocando,
-            posicao,
-            total,
+            tocando: matches!(
+                s.PlaybackState()?,
+                MediaPlaybackState::Playing | MediaPlaybackState::Buffering | MediaPlaybackState::Opening
+            ),
+            posicao: segundos(s.Position()?),
+            total: segundos(s.NaturalDuration()?),
             video: (s.NaturalVideoWidth()?, s.NaturalVideoHeight()?),
         })
     }
